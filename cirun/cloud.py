@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from cirun import Cirun
+from cirun.client import CirunAPIException
 from cirun.utils import OrderCommands, option
 
 cloud_app = typer.Typer(
@@ -58,6 +59,14 @@ def _confirm(message: str, yes: bool) -> None:
         typer.confirm(message, abort=True)
 
 
+def _team_option():
+    return typer.Option(
+        None,
+        "--team",
+        help="cirun team (name or uuid) to save the credentials to.",
+    )
+
+
 def _credentials_file_option():
     return typer.Option(
         None,
@@ -86,17 +95,32 @@ def _save_credentials(path: Path, credentials: dict) -> None:
         json.dump(credentials, f, indent=2)
 
 
-def _deliver_credentials(cloud: str, credentials: dict, auto_connect: bool, path: Path, console: Console) -> None:
+def _auto_connect_team_or_exit(auto_connect: bool, team):
+    """The cirun team --auto-connect will save to, or None without --auto-connect.
+    Called before anything is created in the cloud account, so an unclear team
+    or a missing API key stops the command early."""
+    if not auto_connect:
+        return None
+    if not os.environ.get("CIRUN_API_KEY"):
+        Console(stderr=True, style="bold red").print(
+            "Error: CIRUN_API_KEY environment variable is required for --auto-connect"
+        )
+        raise typer.Exit(code=1)
+    return _resolve_team_or_exit(team)
+
+
+def _deliver_credentials(cloud: str, credentials: dict, path: Path, console: Console, connect_team) -> None:
     """Hand new credentials to the user without ever printing a secret: send them
-    to cirun with --auto-connect, otherwise save them to a private file."""
-    if auto_connect:
+    to ``connect_team`` on cirun (--auto-connect), otherwise, or if cirun rejects
+    them, save them to a private file."""
+    if connect_team:
         console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
-        if _connect_cloud(name=cloud, credentials=credentials):
+        if _connect_cloud(name=cloud, credentials=credentials, team=connect_team):
             return
     _save_credentials(path, credentials)
     console.print(f"[bold green]Credentials saved to {path}[/bold green] (readable only by you).")
     console.print("Keep this file secret and delete it once the credentials are stored safely.")
-    if auto_connect:
+    if connect_team:
         raise typer.Exit(code=1)
 
 
@@ -224,13 +248,14 @@ def _apply_aws_cache_policy(user_name: str, account_id: str, console: Console, e
 def aws(
         access_key=option("--access-key", help="AWS_ACCESS_KEY_ID"),
         secret_key=option("--secret-key", help="AWS_SECRET_ACCESS_KEY"),
+        team: str = _team_option(),
 ):
     """Connect AWS to Cirun"""
     credentials = {
         "access_key": access_key,
         "secret_key": secret_key
     }
-    _connect_or_exit(name="aws", credentials=credentials)
+    _connect_or_exit(name="aws", credentials=credentials, team=team)
 
 
 @cloud_connect.command(name="azure")
@@ -239,6 +264,7 @@ def connect_azure(
         tenant_id=option("--tenant-id", help="Azure tenant_id"),
         client_id=option("--client-id", help="Azure client_id"),
         client_secret=option("--client-secret", help="Azure client_secret"),
+        team: str = _team_option(),
 ):
     """Connect Azure cloud to Cirun"""
     credentials = {
@@ -247,12 +273,13 @@ def connect_azure(
         "client_id": client_id,
         "client_secret": client_secret,
     }
-    _connect_or_exit(name="azure", credentials=credentials)
+    _connect_or_exit(name="azure", credentials=credentials, team=team)
 
 
 @cloud_connect.command()
 def gcp(
         service_account_file=option("--key-file", help="GCP Service Account Key file", ),
+        team: str = _team_option(),
 ):
     """Connect GCP to Cirun"""
     service_account_txt = open(service_account_file, 'r').read()
@@ -260,7 +287,7 @@ def gcp(
         credentials = json.loads(service_account_txt)
     except json.JSONDecodeError:
         raise ValueError(f"Invalid key file: {service_account_file}")
-    _connect_or_exit(name="gcp", credentials=credentials)
+    _connect_or_exit(name="gcp", credentials=credentials, team=team)
 
 
 @cloud_connect.command()
@@ -271,6 +298,7 @@ def openstack(
         project_id=option("--project-id", help="OpenStack project_id"),
         domain_id=option("--domain-id", help="OpenStack domain_id"),
         network=option("--network", help="OpenStack network"),
+        team: str = _team_option(),
 ):
     """Connect Openstack to Cirun"""
     credentials = {
@@ -281,7 +309,7 @@ def openstack(
         "domain_id": domain_id,
         "network": network,
     }
-    _connect_or_exit(name="openstack", credentials=credentials)
+    _connect_or_exit(name="openstack", credentials=credentials, team=team)
 
 
 @cloud_connect.command()
@@ -289,13 +317,14 @@ def oracle(
         config_file=option("--config-file", help="Oracle config file, it should have the keys: "
                                                  "'user', 'tenancy', 'compartment_id', 'fingerprint'"),
         key_file=option("--key-file", help="Oracle private key"),
+        team: str = _team_option(),
 ):
     """Connect Oracle to Cirun"""
     credentials = {
         "config": open(config_file, 'r').read(),
         "private_key": open(key_file, 'r').read(),
     }
-    _connect_or_exit(name="oracle", credentials=credentials)
+    _connect_or_exit(name="oracle", credentials=credentials, team=team)
 
 
 @cloud_create.command(name="azure")
@@ -312,15 +341,14 @@ def create_azure(
         ),
         yes: bool = _yes_option(),
         credentials_file: str = _credentials_file_option(),
+        team: str = _team_option(),
 ):
     """Create Azure Service Principal credentials for Cirun"""
 
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    if auto_connect and not os.environ.get("CIRUN_API_KEY"):
-        error_console.print("Error: CIRUN_API_KEY environment variable is required for --auto-connect")
-        raise typer.Exit(code=1)
+    connect_team = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if Azure CLI is installed
     try:
@@ -413,7 +441,7 @@ def create_azure(
         "client_id": client_id,
         "client_secret": client_secret,
     }
-    _deliver_credentials("azure", credentials, auto_connect, credentials_path, console)
+    _deliver_credentials("azure", credentials, credentials_path, console, connect_team)
 
 
 @cloud_create.command(name="aws")
@@ -444,15 +472,14 @@ def create_aws(
         ),
         yes: bool = _yes_option(),
         credentials_file: str = _credentials_file_option(),
+        team: str = _team_option(),
 ):
     """Create AWS IAM User credentials for Cirun"""
 
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    if auto_connect and not os.environ.get("CIRUN_API_KEY"):
-        error_console.print("Error: CIRUN_API_KEY environment variable is required for --auto-connect")
-        raise typer.Exit(code=1)
+    connect_team = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if AWS CLI is installed
     try:
@@ -565,7 +592,7 @@ def create_aws(
         "access_key": access_key,
         "secret_key": secret_key,
     }
-    _deliver_credentials("aws", credentials, auto_connect, credentials_path, console)
+    _deliver_credentials("aws", credentials, credentials_path, console, connect_team)
 
 
 @cloud_create.command(name="aws-cache-permissions")
@@ -665,6 +692,7 @@ def create_gcp(
         ),
         yes: bool = _yes_option(),
         credentials_file: str = _credentials_file_option(),
+        team: str = _team_option(),
 ):
     """Create GCP Service Account credentials for Cirun"""
     import tempfile
@@ -672,9 +700,7 @@ def create_gcp(
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    if auto_connect and not os.environ.get("CIRUN_API_KEY"):
-        error_console.print("Error: CIRUN_API_KEY environment variable is required for --auto-connect")
-        raise typer.Exit(code=1)
+    connect_team = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if gcloud CLI is installed
     try:
@@ -829,10 +855,10 @@ def create_gcp(
     success_console.print(f"  Private Key ID:  [bold]{credentials.get('private_key_id')}[/bold]")
     success_console.rule("[bold green]")
 
-    _deliver_credentials("gcp", credentials, auto_connect, credentials_path, console)
+    _deliver_credentials("gcp", credentials, credentials_path, console, connect_team)
 
 
-def _connect_cloud(name, credentials) -> bool:
+def _connect_cloud(name, credentials, team) -> bool:
     """Send credentials to cirun. Returns False (after printing the API error)
     if cirun did not accept them."""
     cirun = Cirun()
@@ -840,17 +866,31 @@ def _connect_cloud(name, credentials) -> bool:
         response_json = cirun.cloud_connect(
             name=name,
             credentials=credentials,
-            print_error=True
+            print_error=True,
+            team_uuid=team["uuid"],
         )
     except requests.RequestException:
         return False
     console = Console(style="bold green")
     console.rule("[bold green]")
     console.print_json(data=response_json)
+    label = f"'{team['name']}' ({team['uuid']})" if team["name"] else team["uuid"]
+    console.print(f"Saved {name} credentials to cirun team {label}.")
     console.rule("[bold green]")
     return True
 
 
-def _connect_or_exit(name, credentials):
-    if not _connect_cloud(name=name, credentials=credentials):
+def _resolve_team_or_exit(team):
+    """The cirun team to save credentials to; exits with the reason if it is
+    not clear which team the user means."""
+    try:
+        return Cirun().resolve_team(team)
+    except CirunAPIException as e:
+        Console(stderr=True, style="bold red").print(f"Error: {e}")
+        raise typer.Exit(code=1)
+
+
+def _connect_or_exit(name, credentials, team):
+    resolved = _resolve_team_or_exit(team)
+    if not _connect_cloud(name=name, credentials=credentials, team=resolved):
         raise typer.Exit(code=1)

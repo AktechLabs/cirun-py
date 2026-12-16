@@ -108,6 +108,19 @@ cirun cloud connect gcp --key-file /path/to/service-account-key.json
 cirun cloud create gcp --auto-connect
 ```
 
+Every `connect` and `create` command takes `--team <name or uuid>`: the cirun
+team the credentials are saved to. Without it, the command only proceeds when
+you belong to exactly one team; otherwise it stops and lists your teams. The
+command prints the team it saved to. A team name or no `--team` needs cirun to
+list your teams; if that is refused, pass the team's uuid, the last part of the
+team's page URL under https://cirun.io/admin/teams.
+
+`create` never prints a secret. With `--auto-connect` the new credentials go
+straight to cirun. Without it (or if cirun rejects them) they are written to
+`./cirun-<cloud>-<name>.json`, readable only by you (mode 600); choose the path
+with `--credentials-file`. Pass `--yes` to skip the confirmation prompt in
+scripts and CI.
+
 ### Python Client Examples
 
 ```python

@@ -101,3 +101,32 @@ def test_create_refuses_to_overwrite_existing_credentials_file(cloud, tmp_path):
     assert result.exit_code == 1
     assert existing.read_text() == "keep me"
     assert not fake.called(*create_call)
+
+
+TEAMS = [
+    {"uuid": "11111111-1111-4111-8111-111111111111", "name": "alice", "github_org": "", "member_count": 1},
+    {"uuid": "22222222-2222-4222-8222-222222222222", "name": "acme", "github_org": "acme", "member_count": 3},
+]
+
+
+def test_create_with_auto_connect_saves_to_the_given_team(cloud, cirun_api):
+    name, _, _ = cloud
+    cirun_api.routes[("GET", "/api/team")] = (200, {"teams": TEAMS})
+    result = runner.invoke(app, ["cloud", "create", name, "--name", "cirun-test", "--yes",
+                                 "--auto-connect", "--team", "acme"])
+
+    assert result.exit_code == 0, result.output
+    [sent] = cirun_api.posted("/api/v1/cloud-connect")
+    assert sent["team_uuid"] == TEAMS[1]["uuid"]
+    assert _unwrapped(f"Saved {name} credentials to cirun team 'acme'") in _unwrapped(result.output)
+
+
+def test_create_with_auto_connect_and_unclear_team_stops_before_creating_anything(cloud, cirun_api):
+    name, fake, create_call = cloud
+    cirun_api.routes[("GET", "/api/team")] = (200, {"teams": TEAMS})
+    result = runner.invoke(app, ["cloud", "create", name, "--name", "cirun-test", "--yes", "--auto-connect"])
+
+    assert result.exit_code == 1
+    assert "acme" in result.output
+    assert not fake.called(*create_call)
+    assert cirun_api.posted("/api/v1/cloud-connect") == []

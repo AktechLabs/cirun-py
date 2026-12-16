@@ -106,6 +106,9 @@ def fake_gcloud(fake_bin):
     ])
 
 
+ONLY_TEAM = {"uuid": "33333333-3333-4333-8333-333333333333", "name": "alice", "github_org": "", "member_count": 1}
+
+
 class FakeCirunApi:
     """A local HTTP server standing in for the cirun API. Records every request;
     replies come from ``routes``: {(method, path): (status, json_body)}."""
@@ -115,7 +118,10 @@ class FakeCirunApi:
         import threading
 
         self.requests = []
-        self.routes = {("POST", "/api/v1/cloud-connect"): (201, {"message": "Auth saved"})}
+        self.routes = {
+            ("POST", "/api/v1/cloud-connect"): (201, {"message": "Auth saved"}),
+            ("GET", "/api/team"): (200, {"teams": [ONLY_TEAM]}),
+        }
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
