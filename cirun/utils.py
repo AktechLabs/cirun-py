@@ -3,11 +3,9 @@ import typer
 from rich.console import Console
 from typer.core import TyperGroup
 
-from click import Context
-
 
 class OrderCommands(TyperGroup):
-    def list_commands(self, ctx: Context):
+    def list_commands(self, ctx: typer.Context):
         """Return list of commands in the order appear."""
         return list(self.commands)
 
