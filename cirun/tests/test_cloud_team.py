@@ -30,23 +30,24 @@ def test_connect_with_team_name_saves_credential_to_that_team(api):
     assert "acme" in result.output
 
 
-def test_connect_without_team_stops_and_lists_teams_when_user_has_several(api):
-    result = connect_aws()
-
-    assert result.exit_code == 1
-    assert "alice" in result.output and "acme" in result.output
-    assert "--team" in result.output
-    assert api.posted("/api/v1/cloud-connect") == []
-
-
-def test_connect_without_team_uses_the_only_team_and_says_which(api):
-    api.routes[("GET", "/api/team")] = (200, {"teams": [ACME]})
+def test_connect_without_team_sends_no_team_and_hints_at_team_option(api):
+    api.routes[("GET", "/api/team")] = (401, {"error": "unauthorized"})
     result = connect_aws()
 
     assert result.exit_code == 0, result.output
     [sent] = api.posted("/api/v1/cloud-connect")
-    assert sent["team_uuid"] == ACME["uuid"]
-    assert "Saved aws credentials to cirun team 'acme'" in result.output
+    assert "team_uuid" not in sent
+    assert not [r for r in api.requests if r["path"] == "/api/team"]
+    assert "--team <uuid>" in result.output
+
+
+def test_connect_without_team_prints_the_team_cirun_reports(api):
+    api.routes[("POST", "/api/v1/cloud-connect")] = (
+        201, {"message": "aws Auth saved", "team_uuid": PERSONAL["uuid"], "team_name": "alice"})
+    result = connect_aws()
+
+    assert result.exit_code == 0, result.output
+    assert f"Saved aws credentials to cirun team 'alice' ({PERSONAL['uuid']})" in result.output
 
 
 def test_connect_with_unknown_team_name_stops_and_lists_teams(api):
@@ -68,10 +69,9 @@ def test_connect_with_team_uuid_does_not_need_the_team_list(api):
     assert ACME["uuid"] in result.output
 
 
-@pytest.mark.parametrize("team", [None, "acme"])
-def test_connect_stops_with_clear_error_when_team_list_is_unavailable(api, team):
+def test_connect_with_team_name_stops_with_clear_error_when_team_list_is_unavailable(api):
     api.routes[("GET", "/api/team")] = (401, {"error": "unauthorized"})
-    result = connect_aws(*(["--team", team] if team else []))
+    result = connect_aws("--team", "acme")
 
     assert result.exit_code == 1
     assert "Could not list your cirun teams" in result.output

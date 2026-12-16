@@ -355,14 +355,13 @@ class Cirun:
         response.raise_for_status()
         return response.json()["teams"]
 
-    def resolve_team(self, team=None):
-        """Pick the cirun team to save cloud credentials to.
+    def resolve_team(self, team):
+        """Find one of the caller's cirun teams by name or uuid.
 
         Parameters
         ----------
-        team: str, optional
-            Team name or uuid. Without it, the caller must belong to exactly
-            one team.
+        team: str
+            Team name or uuid. A uuid is returned without a lookup.
 
         Returns
         -------
@@ -372,10 +371,10 @@ class Cirun:
         Raises
         ------
         CirunAPIException
-            If no team matches, or ``team`` is not given and the caller
-            belongs to more than one team. The message lists the teams.
+            If the team list cannot be read, or no single team has that
+            name. The message lists the teams when it can.
         """
-        if team is not None and _is_uuid(team):
+        if _is_uuid(team):
             # An explicit uuid needs no lookup; cirun checks the caller's access to it.
             return {"uuid": team, "name": None}
         try:
@@ -386,15 +385,10 @@ class Cirun:
                 "Pass --team with the team's uuid: open https://cirun.io/admin/teams, select the "
                 "team, and copy the uuid at the end of the page URL (/admin/teams/<uuid>)."
             )
-        if team is None:
-            if len(teams) == 1:
-                return teams[0]
-            problem = "You belong to more than one cirun team" if teams else "You belong to no cirun team"
-        else:
-            matches = [t for t in teams if t["name"] == team]
-            if len(matches) == 1:
-                return matches[0]
-            problem = f"No cirun team named '{team}'" if not matches else f"More than one cirun team is named '{team}'"
+        matches = [t for t in teams if t["name"] == team]
+        if len(matches) == 1:
+            return matches[0]
+        problem = f"No cirun team named '{team}'" if not matches else f"More than one cirun team is named '{team}'"
         listing = "\n".join(f"  {t['name']} ({t['uuid']})" for t in teams) or "  (none)"
         raise CirunAPIException(f"{problem}. Pass --team with one of:\n{listing}")
 
@@ -419,23 +413,21 @@ class Cirun:
         Returns
         -------
         dict:
-            Response json
-
-        Raises
-        ------
-        requests.exceptions.HTTPError
-            If the API call fails.
+            Response json. If the API rejects the request, this is the error
+            body (printed to stderr first when ``print_error`` is True).
         """
+        response = self._post_cloud_connect(name, credentials, team_uuid)
+        if response.status_code not in [200, 201]:
+            if print_error:
+                _print_error(response)
+        return response.json()
 
+    def _post_cloud_connect(self, name, credentials, team_uuid=None):
+        """Send cloud credentials to cirun; returns the HTTP response whatever its status."""
         data = {
             "cloud": name,
             "credentials": credentials
         }
         if team_uuid:
             data["team_uuid"] = team_uuid
-        response = self._post("cloud-connect", json=data)
-        if response.status_code not in [200, 201]:
-            if print_error:
-                _print_error(response)
-            response.raise_for_status()
-        return response.json()
+        return self._post("cloud-connect", json=data)
