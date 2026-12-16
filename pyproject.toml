@@ -1,12 +1,12 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "cirun"
 description = 'Cirun Python Client'
 readme = "README.md"
-requires-python = ">=3.7"
+requires-python = ">=3.11"
 license = "MIT"
 keywords = []
 authors = [
@@ -15,10 +15,12 @@ authors = [
 classifiers = [
   "Development Status :: 4 - Beta",
   "Programming Language :: Python",
-  "Programming Language :: Python :: 3.8",
-  "Programming Language :: Python :: 3.9",
-  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Python :: Implementation :: PyPy",
 ]
@@ -64,7 +66,7 @@ cov = "pytest --cov-report=term-missing --cov-config=pyproject.toml --cov=cirun 
 no-cov = "cov --no-cov {args}"
 
 [[tool.hatch.envs.test.matrix]]
-python = ["38", "39", "310", "311"]
+python = ["311", "312", "313", "314", "315"]
 
 [tool.coverage.run]
 branch = true
@@ -90,3 +92,8 @@ include = ["cirun"]
 
 [project.scripts]
 cirun = "cirun.main:app"
+
+[tool.uv]
+# Lock for Python >= 3.11.5 only: older 3.11 patch releases would pull
+# soupsieve 2.x (via the docs extra), which has known vulnerabilities.
+environments = ["python_full_version >= '3.11.5'"]

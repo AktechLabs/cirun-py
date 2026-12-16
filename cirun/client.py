@@ -1,4 +1,5 @@
 import os
+import uuid
 
 import requests
 
@@ -11,6 +12,14 @@ GH_TOKEN_ENV_VAR = "GITHUB_TOKEN"
 
 class CirunAPIException(Exception):
     pass
+
+
+def _is_uuid(value):
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 class Cirun:
@@ -322,7 +331,74 @@ class Cirun:
                 return _print_error(response)
         return response.json()
 
-    def cloud_connect(self, name, credentials, print_error=False):
+    def _api_root(self):
+        """cirun's API root: CIRUN_API_ENDPOINT without its /api/v1 suffix."""
+        endpoint = self.api_endpoint.rstrip("/")
+        if endpoint.endswith("/api/v1"):
+            endpoint = endpoint[:-len("/api/v1")]
+        return endpoint
+
+    def list_teams(self):
+        """List the cirun teams the caller belongs to.
+
+        Returns
+        -------
+        list[dict]:
+            One dict per team with at least ``uuid`` and ``name``.
+
+        Raises
+        ------
+        requests.exceptions.HTTPError
+            If the API call fails.
+        """
+        response = requests.get(f"{self._api_root()}/api/team", headers=self._headers())
+        response.raise_for_status()
+        return response.json()["teams"]
+
+    def resolve_team(self, team=None):
+        """Pick the cirun team to save cloud credentials to.
+
+        Parameters
+        ----------
+        team: str, optional
+            Team name or uuid. Without it, the caller must belong to exactly
+            one team.
+
+        Returns
+        -------
+        dict:
+            The team, with ``uuid`` and ``name``.
+
+        Raises
+        ------
+        CirunAPIException
+            If no team matches, or ``team`` is not given and the caller
+            belongs to more than one team. The message lists the teams.
+        """
+        if team is not None and _is_uuid(team):
+            # An explicit uuid needs no lookup; cirun checks the caller's access to it.
+            return {"uuid": team, "name": None}
+        try:
+            teams = self.list_teams()
+        except requests.exceptions.RequestException as e:
+            raise CirunAPIException(
+                f"Could not list your cirun teams ({e}), so a team name cannot be looked up. "
+                "Pass --team with the team's uuid: open https://cirun.io/admin/teams, select the "
+                "team, and copy the uuid at the end of the page URL (/admin/teams/<uuid>)."
+            )
+        if team is None:
+            if len(teams) == 1:
+                return teams[0]
+            problem = "You belong to more than one cirun team" if teams else "You belong to no cirun team"
+        else:
+            matches = [t for t in teams if t["name"] == team]
+            if len(matches) == 1:
+                return matches[0]
+            problem = f"No cirun team named '{team}'" if not matches else f"More than one cirun team is named '{team}'"
+        listing = "\n".join(f"  {t['name']} ({t['uuid']})" for t in teams) or "  (none)"
+        raise CirunAPIException(f"{problem}. Pass --team with one of:\n{listing}")
+
+    def cloud_connect(self, name, credentials, print_error=False, team_uuid=None):
         """
         Connect a new cloud provider to Cirun.
 
@@ -336,6 +412,9 @@ class Cirun:
             Name of cloud provider
         credentials: str
             Cloud Credentials
+        team_uuid: str, optional
+            cirun team to save the credentials to. Without it cirun saves
+            them to the caller's personal team.
 
         Returns
         -------
@@ -344,17 +423,19 @@ class Cirun:
 
         Raises
         ------
-        CirunAPIException
-            If the API call fails and `print_error` is False.
+        requests.exceptions.HTTPError
+            If the API call fails.
         """
 
         data = {
             "cloud": name,
             "credentials": credentials
         }
+        if team_uuid:
+            data["team_uuid"] = team_uuid
         response = self._post("cloud-connect", json=data)
         if response.status_code not in [200, 201]:
             if print_error:
                 _print_error(response)
-            return response.json()
+            response.raise_for_status()
         return response.json()
