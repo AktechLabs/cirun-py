@@ -63,7 +63,11 @@ def _team_option():
     return typer.Option(
         None,
         "--team",
-        help="cirun team (name or uuid) to save the credentials to.",
+        help=(
+            "cirun team (name or uuid) to save the credentials to. Without it, cirun "
+            "picks the team. The uuid is the end of the team's page URL under "
+            "https://cirun.io/admin/teams. A name needs cirun to list your teams."
+        ),
     )
 
 
@@ -96,9 +100,9 @@ def _save_credentials(path: Path, credentials: dict) -> None:
 
 
 def _auto_connect_team_or_exit(auto_connect: bool, team):
-    """The cirun team --auto-connect will save to, or None without --auto-connect.
-    Called before anything is created in the cloud account, so an unclear team
-    or a missing API key stops the command early."""
+    """The --team that --auto-connect will save to (None: no --team, or no
+    --auto-connect). Called before anything is created in the cloud account, so
+    an unknown team or a missing API key stops the command early."""
     if not auto_connect:
         return None
     if not os.environ.get("CIRUN_API_KEY"):
@@ -109,18 +113,20 @@ def _auto_connect_team_or_exit(auto_connect: bool, team):
     return _resolve_team_or_exit(team)
 
 
-def _deliver_credentials(cloud: str, credentials: dict, path: Path, console: Console, connect_team) -> None:
+def _deliver_credentials(
+        cloud: str, credentials: dict, path: Path, console: Console, auto_connect: bool, team
+) -> None:
     """Hand new credentials to the user without ever printing a secret: send them
-    to ``connect_team`` on cirun (--auto-connect), otherwise, or if cirun rejects
-    them, save them to a private file."""
-    if connect_team:
+    to cirun (--auto-connect, to ``team`` if given), otherwise, or if cirun
+    rejects them, save them to a private file."""
+    if auto_connect:
         console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
-        if _connect_cloud(name=cloud, credentials=credentials, team=connect_team):
+        if _connect_cloud(name=cloud, credentials=credentials, team=team):
             return
     _save_credentials(path, credentials)
     console.print(f"[bold green]Credentials saved to {path}[/bold green] (readable only by you).")
     console.print("Keep this file secret and delete it once the credentials are stored safely.")
-    if connect_team:
+    if auto_connect:
         raise typer.Exit(code=1)
 
 
@@ -348,7 +354,7 @@ def create_azure(
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    connect_team = _auto_connect_team_or_exit(auto_connect, team)
+    team_info = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if Azure CLI is installed
     try:
@@ -441,7 +447,7 @@ def create_azure(
         "client_id": client_id,
         "client_secret": client_secret,
     }
-    _deliver_credentials("azure", credentials, credentials_path, console, connect_team)
+    _deliver_credentials("azure", credentials, credentials_path, console, auto_connect, team_info)
 
 
 @cloud_create.command(name="aws")
@@ -479,7 +485,7 @@ def create_aws(
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    connect_team = _auto_connect_team_or_exit(auto_connect, team)
+    team_info = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if AWS CLI is installed
     try:
@@ -592,7 +598,7 @@ def create_aws(
         "access_key": access_key,
         "secret_key": secret_key,
     }
-    _deliver_credentials("aws", credentials, credentials_path, console, connect_team)
+    _deliver_credentials("aws", credentials, credentials_path, console, auto_connect, team_info)
 
 
 @cloud_create.command(name="aws-cache-permissions")
@@ -700,7 +706,7 @@ def create_gcp(
     console = Console()
     error_console = Console(stderr=True, style="bold red")
 
-    connect_team = _auto_connect_team_or_exit(auto_connect, team)
+    team_info = _auto_connect_team_or_exit(auto_connect, team)
 
     # Check if gcloud CLI is installed
     try:
@@ -855,14 +861,15 @@ def create_gcp(
     success_console.print(f"  Private Key ID:  [bold]{credentials.get('private_key_id')}[/bold]")
     success_console.rule("[bold green]")
 
-    _deliver_credentials("gcp", credentials, credentials_path, console, connect_team)
+    _deliver_credentials("gcp", credentials, credentials_path, console, auto_connect, team_info)
 
 
 def _connect_cloud(name, credentials, team) -> bool:
-    """Send credentials to cirun. Returns False (after printing the API error)
-    if cirun did not accept them."""
+    """Send credentials to cirun, to ``team`` if given (--team), else to the team
+    cirun picks. Returns False (after printing the API error) if cirun did not
+    accept them."""
     try:
-        response = Cirun()._post_cloud_connect(name, credentials, team_uuid=team["uuid"])
+        response = Cirun()._post_cloud_connect(name, credentials, team_uuid=team["uuid"] if team else None)
     except requests.RequestException as e:
         _print_error_data(f"Could not reach cirun: {e}")
         return False
@@ -870,18 +877,34 @@ def _connect_cloud(name, credentials, team) -> bool:
         _print_error(response)
         return False
     response_json = response.json()
+    saved_to = team or _team_in_response(response_json)
     console = Console(style="bold green")
     console.rule("[bold green]")
     console.print_json(data=response_json)
-    label = f"'{team['name']}' ({team['uuid']})" if team["name"] else team["uuid"]
-    console.print(f"Saved {name} credentials to cirun team {label}.")
+    if saved_to:
+        label = f"'{saved_to['name']}' ({saved_to['uuid']})" if saved_to["name"] else saved_to["uuid"]
+        console.print(f"Saved {name} credentials to cirun team {label}.")
     console.rule("[bold green]")
+    if not team:
+        console.print(TEAM_HINT)
     return True
 
 
+def _team_in_response(response_json):
+    """The team cirun says it saved to, if the response names one."""
+    if response_json.get("team_uuid"):
+        return {"uuid": response_json["team_uuid"], "name": response_json.get("team_name")}
+    return None
+
+
+TEAM_HINT = "Tip: pass --team <uuid> to save to an organization team."
+
+
 def _resolve_team_or_exit(team):
-    """The cirun team to save credentials to; exits with the reason if it is
-    not clear which team the user means."""
+    """The --team the user asked for (None without --team); exits with the
+    reason if that team cannot be found."""
+    if team is None:
+        return None
     try:
         return Cirun().resolve_team(team)
     except CirunAPIException as e:

@@ -121,12 +121,21 @@ def test_create_with_auto_connect_saves_to_the_given_team(cloud, cirun_api):
     assert _unwrapped(f"Saved {name} credentials to cirun team 'acme'") in _unwrapped(result.output)
 
 
-def test_create_with_auto_connect_and_unclear_team_stops_before_creating_anything(cloud, cirun_api):
-    name, fake, create_call = cloud
-    cirun_api.routes[("GET", "/api/team")] = (200, {"teams": TEAMS})
+def test_create_with_auto_connect_without_team_sends_no_team(cloud, cirun_api):
+    name, _, _ = cloud
     result = runner.invoke(app, ["cloud", "create", name, "--name", "cirun-test", "--yes", "--auto-connect"])
 
+    assert result.exit_code == 0, result.output
+    [sent] = cirun_api.posted("/api/v1/cloud-connect")
+    assert "team_uuid" not in sent
+
+
+def test_create_with_unresolvable_team_name_stops_before_creating_anything(cloud, cirun_api):
+    name, fake, create_call = cloud
+    result = runner.invoke(app, ["cloud", "create", name, "--name", "cirun-test", "--yes",
+                                 "--auto-connect", "--team", "acme"])
+
     assert result.exit_code == 1
-    assert "acme" in result.output
+    assert "Could not list your cirun teams" in result.output
     assert not fake.called(*create_call)
     assert cirun_api.posted("/api/v1/cloud-connect") == []
