@@ -10,7 +10,7 @@ from rich.console import Console
 
 from cirun import Cirun
 from cirun.client import CirunAPIException
-from cirun.utils import OrderCommands, option
+from cirun.utils import OrderCommands, _print_error, _print_error_data, option
 
 cloud_app = typer.Typer(
     cls=OrderCommands,
@@ -861,16 +861,15 @@ def create_gcp(
 def _connect_cloud(name, credentials, team) -> bool:
     """Send credentials to cirun. Returns False (after printing the API error)
     if cirun did not accept them."""
-    cirun = Cirun()
     try:
-        response_json = cirun.cloud_connect(
-            name=name,
-            credentials=credentials,
-            print_error=True,
-            team_uuid=team["uuid"],
-        )
-    except requests.RequestException:
+        response = Cirun()._post_cloud_connect(name, credentials, team_uuid=team["uuid"])
+    except requests.RequestException as e:
+        _print_error_data(f"Could not reach cirun: {e}")
         return False
+    if response.status_code not in (200, 201):
+        _print_error(response)
+        return False
+    response_json = response.json()
     console = Console(style="bold green")
     console.rule("[bold green]")
     console.print_json(data=response_json)

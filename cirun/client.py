@@ -419,23 +419,21 @@ class Cirun:
         Returns
         -------
         dict:
-            Response json
-
-        Raises
-        ------
-        requests.exceptions.HTTPError
-            If the API call fails.
+            Response json. If the API rejects the request, this is the error
+            body (printed to stderr first when ``print_error`` is True).
         """
+        response = self._post_cloud_connect(name, credentials, team_uuid)
+        if response.status_code not in [200, 201]:
+            if print_error:
+                _print_error(response)
+        return response.json()
 
+    def _post_cloud_connect(self, name, credentials, team_uuid=None):
+        """Send cloud credentials to cirun; returns the HTTP response whatever its status."""
         data = {
             "cloud": name,
             "credentials": credentials
         }
         if team_uuid:
             data["team_uuid"] = team_uuid
-        response = self._post("cloud-connect", json=data)
-        if response.status_code not in [200, 201]:
-            if print_error:
-                _print_error(response)
-            response.raise_for_status()
-        return response.json()
+        return self._post("cloud-connect", json=data)
