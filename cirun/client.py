@@ -344,8 +344,8 @@ class Cirun:
 
         Raises
         ------
-        CirunAPIException
-            If the API call fails and `print_error` is False.
+        requests.exceptions.HTTPError
+            If the API call fails.
         """
 
         data = {
@@ -356,5 +356,5 @@ class Cirun:
         if response.status_code not in [200, 201]:
             if print_error:
                 _print_error(response)
-            return response.json()
+            response.raise_for_status()
         return response.json()

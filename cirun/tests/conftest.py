@@ -104,3 +104,52 @@ def fake_gcloud(fake_bin):
         {"args": ["auth", "list"], "stdout": "alice@example.com\n"},
         {"args": ["iam", "service-accounts", "keys", "create"], "writes_key_file": GCP_KEY},
     ])
+
+
+class FakeCirunApi:
+    """A local HTTP server standing in for the cirun API. Records every request;
+    replies come from ``routes``: {(method, path): (status, json_body)}."""
+
+    def __init__(self):
+        import http.server
+        import threading
+
+        self.requests = []
+        self.routes = {("POST", "/api/v1/cloud-connect"): (201, {"message": "Auth saved"})}
+        api = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _reply(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length)) if length else None
+                api.requests.append({"method": self.command, "path": self.path, "json": body,
+                                     "auth": self.headers.get("Authorization")})
+                status, payload = api.routes.get((self.command, self.path), (404, {"error": "not found"}))
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _reply
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def posted(self, path):
+        return [r["json"] for r in self.requests if r["method"] == "POST" and r["path"] == path]
+
+
+@pytest.fixture
+def cirun_api(monkeypatch):
+    api = FakeCirunApi()
+    monkeypatch.setenv("CIRUN_API_ENDPOINT", f"{api.url}/api/v1")
+    monkeypatch.setenv("CIRUN_API_KEY", "test-api-key")
+    yield api
+    api.server.shutdown()
+    api.server.server_close()

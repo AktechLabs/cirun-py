@@ -1,7 +1,10 @@
 import json
+import os
 import subprocess
 import time
+from pathlib import Path
 
+import requests
 import typer
 from rich.console import Console
 
@@ -53,6 +56,48 @@ def _confirm(message: str, yes: bool) -> None:
     """Ask before changing the user's cloud account, unless --yes was given."""
     if not yes:
         typer.confirm(message, abort=True)
+
+
+def _credentials_file_option():
+    return typer.Option(
+        None,
+        "--credentials-file",
+        help=(
+            "File to save the new credentials to, readable only by you (mode 600). "
+            "Used without --auto-connect, or if --auto-connect fails. "
+            "Default: ./cirun-<cloud>-<name>.json"
+        ),
+    )
+
+
+def _credentials_path(cloud: str, name: str, credentials_file, error_console: Console) -> Path:
+    """Where new credentials will be saved. Checked before anything is created in
+    the cloud account, so an existing file is never overwritten."""
+    path = Path(credentials_file or f"cirun-{cloud}-{name}.json").resolve()
+    if path.exists():
+        error_console.print(f"Error: {path} already exists. Pass --credentials-file with a new path.")
+        raise typer.Exit(code=1)
+    return path
+
+
+def _save_credentials(path: Path, credentials: dict) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(credentials, f, indent=2)
+
+
+def _deliver_credentials(cloud: str, credentials: dict, auto_connect: bool, path: Path, console: Console) -> None:
+    """Hand new credentials to the user without ever printing a secret: send them
+    to cirun with --auto-connect, otherwise save them to a private file."""
+    if auto_connect:
+        console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
+        if _connect_cloud(name=cloud, credentials=credentials):
+            return
+    _save_credentials(path, credentials)
+    console.print(f"[bold green]Credentials saved to {path}[/bold green] (readable only by you).")
+    console.print("Keep this file secret and delete it once the credentials are stored safely.")
+    if auto_connect:
+        raise typer.Exit(code=1)
 
 
 # Inline IAM policy granting all permissions cirun needs for the GitHub Actions
@@ -185,7 +230,7 @@ def aws(
         "access_key": access_key,
         "secret_key": secret_key
     }
-    _connect_cloud(name="aws", credentials=credentials)
+    _connect_or_exit(name="aws", credentials=credentials)
 
 
 @cloud_connect.command(name="azure")
@@ -202,7 +247,7 @@ def connect_azure(
         "client_id": client_id,
         "client_secret": client_secret,
     }
-    _connect_cloud(name="azure", credentials=credentials)
+    _connect_or_exit(name="azure", credentials=credentials)
 
 
 @cloud_connect.command()
@@ -215,7 +260,7 @@ def gcp(
         credentials = json.loads(service_account_txt)
     except json.JSONDecodeError:
         raise ValueError(f"Invalid key file: {service_account_file}")
-    _connect_cloud(name="gcp", credentials=credentials)
+    _connect_or_exit(name="gcp", credentials=credentials)
 
 
 @cloud_connect.command()
@@ -236,7 +281,7 @@ def openstack(
         "domain_id": domain_id,
         "network": network,
     }
-    _connect_cloud(name="openstack", credentials=credentials)
+    _connect_or_exit(name="openstack", credentials=credentials)
 
 
 @cloud_connect.command()
@@ -250,7 +295,7 @@ def oracle(
         "config": open(config_file, 'r').read(),
         "private_key": open(key_file, 'r').read(),
     }
-    _connect_cloud(name="oracle", credentials=credentials)
+    _connect_or_exit(name="oracle", credentials=credentials)
 
 
 @cloud_create.command(name="azure")
@@ -266,9 +311,9 @@ def create_azure(
             help="Automatically connect the created credentials to Cirun"
         ),
         yes: bool = _yes_option(),
+        credentials_file: str = _credentials_file_option(),
 ):
     """Create Azure Service Principal credentials for Cirun"""
-    import os
 
     console = Console()
     error_console = Console(stderr=True, style="bold red")
@@ -319,6 +364,7 @@ def create_azure(
     if not name:
         from datetime import datetime, timezone
         name = f"cirun-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    credentials_path = _credentials_path("azure", name, credentials_file, error_console)
 
     # Confirm before creating
     _confirm(
@@ -356,26 +402,18 @@ def create_azure(
     success_console.rule("[bold green]")
     success_console.print("[bold green]✓[/bold green] Service principal created successfully!")
     success_console.print("")
-    success_console.print("[bold yellow]Azure Credentials for Cirun:[/bold yellow]")
-    success_console.print("")
     success_console.print(f"AZURE_SUBSCRIPTION_ID: [bold]{subscription_id}[/bold]")
     success_console.print(f"AZURE_CLIENT_ID:       [bold]{client_id}[/bold]")
-    success_console.print(f"AZURE_CLIENT_SECRET:   [bold]{client_secret}[/bold]")
     success_console.print(f"AZURE_TENANT_ID:       [bold]{tenant_id}[/bold]")
-    success_console.print("")
-    success_console.print("[bold red]⚠️  Save the CLIENT_SECRET - it won't be shown again![/bold red]")
     success_console.rule("[bold green]")
 
-    # Auto-connect if requested
-    if auto_connect:
-        console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
-        credentials = {
-            "subscription_id": subscription_id,
-            "tenant_id": tenant_id,
-            "client_id": client_id,
-            "client_secret": client_secret,
-        }
-        _connect_cloud(name="azure", credentials=credentials)
+    credentials = {
+        "subscription_id": subscription_id,
+        "tenant_id": tenant_id,
+        "client_id": client_id,
+        "client_secret": client_secret,
+    }
+    _deliver_credentials("azure", credentials, auto_connect, credentials_path, console)
 
 
 @cloud_create.command(name="aws")
@@ -405,9 +443,9 @@ def create_aws(
             help="Automatically connect the created credentials to Cirun"
         ),
         yes: bool = _yes_option(),
+        credentials_file: str = _credentials_file_option(),
 ):
     """Create AWS IAM User credentials for Cirun"""
-    import os
 
     console = Console()
     error_console = Console(stderr=True, style="bold red")
@@ -454,6 +492,7 @@ def create_aws(
     if not name:
         from datetime import datetime, timezone
         name = f"cirun-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    credentials_path = _credentials_path("aws", name, credentials_file, error_console)
 
     # Confirm before creating
     _confirm(f"Create IAM user '{name}' with policy '{policy_arn}'?", yes)
@@ -519,22 +558,14 @@ def create_aws(
     success_console.rule("[bold green]")
     success_console.print("[bold green]✓[/bold green] IAM user created successfully!")
     success_console.print("")
-    success_console.print("[bold yellow]AWS Credentials for Cirun:[/bold yellow]")
-    success_console.print("")
-    success_console.print(f"  AWS_ACCESS_KEY_ID:     [bold]{access_key}[/bold]")
-    success_console.print(f"  AWS_SECRET_ACCESS_KEY: [bold]{secret_key}[/bold]")
-    success_console.print("")
-    success_console.print("[bold red]⚠️  Save the SECRET_ACCESS_KEY - it won't be shown again![/bold red]")
+    success_console.print(f"  AWS_ACCESS_KEY_ID: [bold]{access_key}[/bold]")
     success_console.rule("[bold green]")
 
-    # Auto-connect if requested
-    if auto_connect:
-        console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
-        credentials = {
-            "access_key": access_key,
-            "secret_key": secret_key,
-        }
-        _connect_cloud(name="aws", credentials=credentials)
+    credentials = {
+        "access_key": access_key,
+        "secret_key": secret_key,
+    }
+    _deliver_credentials("aws", credentials, auto_connect, credentials_path, console)
 
 
 @cloud_create.command(name="aws-cache-permissions")
@@ -633,9 +664,9 @@ def create_gcp(
             help="Automatically connect the created credentials to Cirun"
         ),
         yes: bool = _yes_option(),
+        credentials_file: str = _credentials_file_option(),
 ):
     """Create GCP Service Account credentials for Cirun"""
-    import os
     import tempfile
 
     console = Console()
@@ -706,6 +737,7 @@ def create_gcp(
         name = f"cirun-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 
     sa_email = f"{name}@{project_id}.iam.gserviceaccount.com"
+    credentials_path = _credentials_path("gcp", name, credentials_file, error_console)
 
     # Confirm before creating
     _confirm(
@@ -791,30 +823,34 @@ def create_gcp(
     success_console.rule("[bold green]")
     success_console.print("[bold green]✓[/bold green] Service account created successfully!")
     success_console.print("")
-    success_console.print("[bold yellow]GCP Credentials for Cirun:[/bold yellow]")
-    success_console.print("")
     success_console.print(f"  Project ID:      [bold]{credentials.get('project_id')}[/bold]")
     success_console.print(f"  Client Email:    [bold]{credentials.get('client_email')}[/bold]")
     success_console.print(f"  Client ID:       [bold]{credentials.get('client_id')}[/bold]")
     success_console.print(f"  Private Key ID:  [bold]{credentials.get('private_key_id')}[/bold]")
-    success_console.print("")
-    success_console.print("[bold red]⚠️  The private key cannot be recovered if lost![/bold red]")
     success_console.rule("[bold green]")
 
-    # Auto-connect if requested
-    if auto_connect:
-        console.print("\n[bold blue]Connecting credentials to Cirun...[/bold blue]")
-        _connect_cloud(name="gcp", credentials=credentials)
+    _deliver_credentials("gcp", credentials, auto_connect, credentials_path, console)
 
 
-def _connect_cloud(name, credentials):
+def _connect_cloud(name, credentials) -> bool:
+    """Send credentials to cirun. Returns False (after printing the API error)
+    if cirun did not accept them."""
     cirun = Cirun()
-    response_json = cirun.cloud_connect(
-        name=name,
-        credentials=credentials,
-        print_error=True
-    )
+    try:
+        response_json = cirun.cloud_connect(
+            name=name,
+            credentials=credentials,
+            print_error=True
+        )
+    except requests.RequestException:
+        return False
     console = Console(style="bold green")
     console.rule("[bold green]")
     console.print_json(data=response_json)
     console.rule("[bold green]")
+    return True
+
+
+def _connect_or_exit(name, credentials):
+    if not _connect_cloud(name=name, credentials=credentials):
+        raise typer.Exit(code=1)
