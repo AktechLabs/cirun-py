@@ -40,6 +40,21 @@ cloud_app.add_typer(cloud_connect, name="connect")
 cloud_app.add_typer(cloud_create, name="create")
 
 
+def _yes_option():
+    return typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Skip the confirmation prompt (for non-interactive use).",
+    )
+
+
+def _confirm(message: str, yes: bool) -> None:
+    """Ask before changing the user's cloud account, unless --yes was given."""
+    if not yes:
+        typer.confirm(message, abort=True)
+
+
 # Inline IAM policy granting all permissions cirun needs for the GitHub Actions
 # Cache feature on AWS. Mirrors the 7 statements documented at
 # https://docs.cirun.io/caching/aws (Step 1) verbatim. The `<ACCOUNT_ID>`
@@ -250,6 +265,7 @@ def create_azure(
             "--auto-connect",
             help="Automatically connect the created credentials to Cirun"
         ),
+        yes: bool = _yes_option(),
 ):
     """Create Azure Service Principal credentials for Cirun"""
     import os
@@ -305,9 +321,9 @@ def create_azure(
         name = f"cirun-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 
     # Confirm before creating
-    typer.confirm(
+    _confirm(
         f"Create service principal '{name}' with contributor role on subscription '{subscription_id}'?",
-        abort=True,
+        yes,
     )
 
     # Create service principal
@@ -388,6 +404,7 @@ def create_aws(
             "--auto-connect",
             help="Automatically connect the created credentials to Cirun"
         ),
+        yes: bool = _yes_option(),
 ):
     """Create AWS IAM User credentials for Cirun"""
     import os
@@ -439,10 +456,7 @@ def create_aws(
         name = f"cirun-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
 
     # Confirm before creating
-    typer.confirm(
-        f"Create IAM user '{name}' with policy '{policy_arn}'?",
-        abort=True,
-    )
+    _confirm(f"Create IAM user '{name}' with policy '{policy_arn}'?", yes)
 
     # Create IAM user
     console.print(f"[bold blue]Creating IAM user '[bold green]{name}[/bold green]'...[/bold blue]")
@@ -538,12 +552,7 @@ def apply_aws_cache_permissions(
                 "account of the current AWS CLI caller."
             ),
         ),
-        yes: bool = typer.Option(
-            False,
-            "--yes",
-            "-y",
-            help="Skip confirmation prompt.",
-        ),
+        yes: bool = _yes_option(),
 ):
     """Attach the cirun GitHub Actions Cache IAM policy to an existing AWS IAM user.
 
@@ -585,11 +594,10 @@ def apply_aws_cache_permissions(
     console.print(f"[bold green]Target IAM user:[/bold green] {iam_user_name}")
     console.print(f"[bold green]Inline policy name:[/bold green] {AWS_CIRUN_CACHE_POLICY_NAME}")
 
-    if not yes:
-        typer.confirm(
-            f"Apply '{AWS_CIRUN_CACHE_POLICY_NAME}' inline policy to user '{iam_user_name}' in account {account_id}?",
-            abort=True,
-        )
+    _confirm(
+        f"Apply '{AWS_CIRUN_CACHE_POLICY_NAME}' inline policy to user '{iam_user_name}' in account {account_id}?",
+        yes,
+    )
 
     _apply_aws_cache_policy(
         user_name=iam_user_name,
@@ -624,6 +632,7 @@ def create_gcp(
             "--auto-connect",
             help="Automatically connect the created credentials to Cirun"
         ),
+        yes: bool = _yes_option(),
 ):
     """Create GCP Service Account credentials for Cirun"""
     import os
@@ -699,9 +708,9 @@ def create_gcp(
     sa_email = f"{name}@{project_id}.iam.gserviceaccount.com"
 
     # Confirm before creating
-    typer.confirm(
+    _confirm(
         f"Create service account '{name}' with {role} on project '{project_id}'?",
-        abort=True,
+        yes,
     )
 
     # Create service account
